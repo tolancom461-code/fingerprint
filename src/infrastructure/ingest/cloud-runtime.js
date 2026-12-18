@@ -36,7 +36,7 @@ import { SourcePunchesService } from '../../application/source-punches-service.j
 import { TiDbSourcePunchesReadStore } from '../storage/tidb-source-punches-read-store.js';
 import { DeviceIdentitiesService } from '../../application/device-identities-service.js';
 import { TiDbDeviceIdentitiesReadStore } from '../storage/tidb-device-identities-read-store.js';
-import { createSourcePunchesApiHandler } from '../integration/source-punches-api-server.js';
+import { createSourcePunchesApiHandler, createPunchSignal } from '../integration/source-punches-api-server.js';
 
 const defaultLog = Object.freeze({ async write(entry) { process.stdout.write(JSON.stringify(entry) + '\n'); } });
 const LOG_TYPES = new Set([
@@ -88,7 +88,9 @@ export async function startCloudIngest({ config, openDatabase = createIngestData
     const deviceStore = new TiDbDeviceStore(database, { deviceUserIdentityEnabled });
     const ingestStore = new TiDbIngestStore({ pool: database, deviceStore, replayLimit: config.replayLimit,
       autoFinalizeNewCaptures: config.autoFinalizeNewPunches });
-    const basePunchStore = new TiDbPunchStore({ pool: database, retryDelaySeconds: config.retryDelaySeconds, deviceUserIdentityEnabled });
+    const signal = createPunchSignal();
+    const basePunchStore = new TiDbPunchStore({ pool: database, retryDelaySeconds: config.retryDelaySeconds,
+      deviceUserIdentityEnabled, onInserted: signal.notify });
     const finalizationStore = new TiDbFinalizationStore(database, { deviceUserIdentityEnabled });
     const finalizationService = new FinalizationService({ finalizationStore });
     await ingestStore.init();
@@ -106,7 +108,7 @@ export async function startCloudIngest({ config, openDatabase = createIngestData
       rejectedRequestObserver: req => connectionDiagnostics.recordRejectedRequest(req) });
     const connections = programsConfig ? new ProgramConnectionsService({ store: new TiDbProgramConnectionsStore(database) }) : null;
     if (connections) await connections.assertReady();
-    const sourceHandler = connections ? createSourcePunchesApiHandler({ connections,
+    const sourceHandler = connections ? createSourcePunchesApiHandler({ connections, signal,
       directoryService: deviceUserIdentityEnabled ? new DeviceIdentitiesService({
         readStore: new TiDbDeviceIdentitiesReadStore(database, { deviceUserIdentityEnabled }), streamId: programsConfig.streamId }) : null,
       service: new SourcePunchesService({ readStore: new TiDbSourcePunchesReadStore(database, { deviceUserIdentityEnabled }),

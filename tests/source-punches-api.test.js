@@ -2,21 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { SourcePunchesService } from '../src/application/source-punches-service.js';
-import { createSourcePunchesApiHandler } from '../src/infrastructure/integration/source-punches-api-server.js';
+import { createSourcePunchesApiHandler, createPunchSignal } from '../src/infrastructure/integration/source-punches-api-server.js';
 import { createHttpServer } from '../src/infrastructure/http/server.js';
 
 const token = 'r'.repeat(43);
 const streamId = '1f999b36-e779-429b-b1d4-c6337d1e75c9';
-async function start(t) {
+async function start(t, waitForPunch = false) {
+  const signal = createPunchSignal();
   const state = { reads: 0, authentications: 0, active: true, fail: false, logs: [] };
   const service = new SourcePunchesService({ streamId, readStore: { async listSourcePunchesAfter() {
     state.reads++;
+    if (waitForPunch && state.reads === 1) {
+      setTimeout(() => signal.notify(), 20);
+      return [];
+    }
     if (state.fail) throw new Error('PRIVATE-SQL-DETAILS-' + token);
     return [{ id: '9007199254740993', event_key: 'a'.repeat(64), device_id: '9007199254740994',
       device_user_id: '60001', device_user_row_id: null, punch_state: 'break_out', raw_status: '2',
       device_event_time_utc: '2026-11-19 07:08:09.123456' }];
   } } });
-  const handler = createSourcePunchesApiHandler({ service, connections: { async authenticate(value) {
+  const handler = createSourcePunchesApiHandler({ service, signal, connections: { async authenticate(value) {
     state.authentications++; return state.active && value === token ? { scope: 'punches:read' } : null;
   } } });
   const server = createHttpServer({ adapterRegistry: { match: () => null },
@@ -25,6 +30,17 @@ async function start(t) {
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   return { state, base: `http://127.0.0.1:${server.address().port}` };
 }
+
+test('a committed punch wakes an authenticated waiting reader without waiting for timeout', { timeout: 3000 }, async t => {
+  const lab = await start(t, true);
+  const res = await fetch(lab.base + '/api/v1/source-punches', {
+    headers: { authorization: 'Bearer ' + token, prefer: 'wait=15' },
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).items.length, 1);
+  assert.equal(lab.state.reads, 2);
+  assert.equal(lab.state.authentications, 2);
+});
 
 test('source read requires its bearer key and rejects query, cookie and duplicate authorization credentials', async t => {
   const lab = await start(t);

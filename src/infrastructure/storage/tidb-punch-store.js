@@ -10,8 +10,9 @@ const DEVICES = BIOMETRIC_TABLES.devices;
 const ISSUES = BIOMETRIC_TABLES.finalizationIssues;
 
 export class TiDbPunchStore extends PunchStore {
-  constructor({ pool, retryDelaySeconds = 30, deviceUserIdentityEnabled = false }) {
+  constructor({ pool, retryDelaySeconds = 30, deviceUserIdentityEnabled = false, onInserted }) {
     super();
+    this.onInserted = onInserted;
     this.pool = pool;
     this.deviceUserIdentityEnabled = deviceUserIdentityEnabled;
     const delay = Number(retryDelaySeconds);
@@ -167,6 +168,9 @@ export class TiDbPunchStore extends PunchStore {
       );
 
       await connection.commit();
+      if (inserted) {
+        try { this.onInserted?.(); } catch { /* Notification must not retry a committed punch. */ }
+      }
       return inserted
         ? { status: 'inserted', punchId: insertedPunchId }
         : { status: 'duplicate' };
